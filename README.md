@@ -75,7 +75,7 @@ the install" first.
 There is none: the timer and the hooks capture on their own. When you
 want to look, from a terminal or from **Wayback** on the Omarchy menu:
 
-    omawayback status                         last run, last good capture
+    omawayback status                         last run, last good capture (--json: for widgets)
     omawayback show                           this machine against Omarchy and its install
     omawayback changes                        captures that changed the setup, newest first
     omawayback changes @'last week'           what changed in the setup since then
@@ -546,6 +546,56 @@ For example, a desktop notification when a capture fails:
 
 A failing hook prints a warning; it never fails the capture.
 
+### status.json, for widgets
+
+After every capture (and every `note`) omawayback writes
+`~/.local/state/omawayback/status.json`, for a bar widget or a monitor to
+watch instead of running git. `omawayback status --json` prints the same,
+worked out now. It only reads the journal: one `git log` over the last
+week, well under a second on a journal of hundreds of captures.
+
+```json
+{
+  "schema": 1, "version": "0.17.0", "host": "workstation", "generated": 1796230691,
+  "last_run": 1796227461, "last_ok": 1796227461,
+  "result": "committed", "text": "3 paths changed",
+  "journal": { "captures": 516, "first": 1794395150, "last": 1796227461,
+               "commit": "8b79c34", "bytes": 19440575 },
+  "counts": { "24h": { "captures": 24, "setup": 1, "etc": 0, "files": 24 },
+              "7d":  { "captures": 168, "setup": 3, "etc": 1, "files": 168 } },
+  "recent": [
+    { "commit": "8b79c34", "time": 1796227461, "label": null, "note": null,
+      "setup": ["packages upgraded 3: hyprland 0.52.1-1 -> 0.53.0-1, ..."],
+      "etc": 0, "files": 3, "paths": ["~/.claude/settings.json", "..."] }
+  ],
+  "omarchy": { "version": "4.5.0-3", "channel": "stable", "theme": "tokyo-night",
+               "font": "JetBrainsMono Nerd Font", "migrations_pending": 0,
+               "hyprland_config_errors": 0, "merge": ["hypr/bindings.lua"] }
+}
+```
+
+- Times are epoch seconds. `result` and `text` are the last run's, as
+  `status` shows them; `result` is `committed`, `unchanged` or `failed`
+  (a run skipped while pacman ran leaves the file as it was).
+- `recent` is every capture of the last 7 days, newest first (at most
+  500): its `-m` name (`label`), its notes, its **setup lines** (what its
+  commit message says at Omarchy's level and about packages and
+  services), how many `/etc` files and other files it changed, and the
+  first ten of those paths.
+- `counts` are captures, not paths: how many in the window, and how many
+  had setup lines, changed `/etc`, or changed other files. On a machine
+  where some file churns every hour, `files` is busy and `setup` is the
+  quiet signal worth a badge.
+- `omarchy` is `null` without an Omarchy profile. Version, theme and
+  health are as of the last capture; `merge` lists the configs you
+  customize that Omarchy has changed since (as `omawayback merge` does),
+  worked out when the file is written.
+- `schema` changes only when a field changes meaning or goes away; new
+  fields may appear without it.
+
+The file is private to you, like the journal (mode 600): it names paths,
+never their contents.
+
 ## How a capture works
 
 1. Take a lock (a named capture waits up to 30 s for it; the hourly one
@@ -572,6 +622,7 @@ undone between captures is not seen, which is what `-m` is for.
 | `~/.config/omawayback/scope`, `config` | what to capture, and settings |
 | `~/.local/state/omawayback/journal.git` | the history: the one thing to back up |
 | `~/.local/state/omawayback/status` | last run and result (outside git, so idle hours make no commits) |
+| `~/.local/state/omawayback/status.json` | the same and the last week, for widgets (`status --json`) |
 | `~/.local/state/omawayback/restored/` | versions that `restore` and `merge -w` replaced |
 | `~/.cache/omawayback/tree` | work tree of the last capture; rebuilt if deleted |
 | `~/.config/omarchy/hooks/*.d/omawayback.hook` | the Omarchy hooks, if installed (`omawayback hooks`) |
