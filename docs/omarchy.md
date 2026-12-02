@@ -254,3 +254,31 @@ and `/etc` are left out with a note.
 
 Checked against a real machine's journal: 351 lines, valid bash, 19 /etc
 files and 9 system services in the system part.
+
+## 9. The bar widget (status.json and plugin, 0.17.0)
+
+`status.json` came first: after every capture and `note`, the state a
+widget wants in one file beside `status`, so nothing on the bar ever runs
+git. The week's captures carry their setup lines, read back from the
+commit messages (the lines before `files:` and `inventories:`, which the
+capture wrote with `om_summary` and `sys_summary`), and their `/etc` and
+other file counts from `git log --name-only`: one pass, about 0.6 s on a
+journal of 500 captures. Setup and files are kept apart because a real
+journal showed why: on a busy agent host every hourly capture changes some
+state file, so "captures with changes" is always the whole week, and only
+setup and `/etc` changes are worth a badge.
+
+The plugin is a copy, not a link (`omarchy plugin validate` refuses
+symlinks), installed by `omawayback plugin` like the menu and hooks, so it
+and the `status.json` it reads always come from the same omawayback. It
+follows the shell's rules for plugins: every Text plain (status text and
+labels come from files), strings in `i18n/`, bounded input (500 captures,
+300-character strings, hashes checked before they reach a command), and
+the floating terminal for anything that writes. Its logic is in
+`Model.js`, tested under node; `Panel.qml` is layout. Loaded headless in
+Quickshell against Omarchy's own `qs` modules (with a stand-in for the
+layer-shell panel) before it reached a desktop.
+
+"Since you last looked" is the plugin's own state, `seen.json`: the newest
+capture's time when the panel last opened. On first sight it starts at the
+newest capture, so a new install shows no backlog.
