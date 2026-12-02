@@ -479,6 +479,38 @@ read -r pass fail <"$t/sub.count"
     printf '{\n  "broken": \n}\n' >"$mf"
     check "menu: a broken file is left alone" bash -c 'grep -q "does not parse" <<<"$("$0" menu install 2>&1)" && ! grep -q omawayback "$1"' "$pw" "$mf"
     rm -f "$mf"
+    # plugin: copied (no links), validated, enabled through the shell, removed
+    pd=$oc/plugins/omawayback
+    stub omarchy-shell "case \"\$2\" in listPlugins) cat \"$t/shell-plugins\" 2>/dev/null || echo '[]' ;; *) echo \"omarchy-shell \$*\" >>\"$t/calls\" ;; esac"
+    stub omarchy-plugin-enable "echo \"omarchy-plugin-enable \$*\" >>\"$t/calls\"; echo '[{\"id\":\"omawayback\",\"enabled\":true}]' >\"$t/shell-plugins\""
+    : >"$t/calls"; rm -f "$t/shell-plugins"
+    check "plugin: not installed" grep -qx 'not installed' <<<"$("$pw" plugin 2>&1)"
+    out=$("$pw" plugin install 2>&1)
+    check "plugin: no shell, says how to enable" grep -q 'omarchy plugin enable omawayback right' <<<"$out"
+    check "plugin: copied whole, no links" bash -c 'test -f "$0/manifest.json" && test -f "$0/Panel.qml" && test -f "$0/Model.js" && test -f "$0/i18n/en.json" && test -z "$(find "$0" -type l)"' "$pd"
+    check "plugin: no staging left" test -z "$(find "$oc/plugins" -maxdepth 1 -name '.omawayback.*')"
+    check "plugin: installed, the same" grep -qx "installed, the same as this omawayback's" <<<"$("$pw" plugin 2>&1)"
+    check "plugin: status.json there for it, with the tool" jq -e '.bin | startswith("/")' "$OMAWAYBACK_STATE/status.json"
+    echo '[{"id":"omawayback","enabled":false}]' >"$t/shell-plugins"
+    out=$("$pw" plugin install 2>&1)
+    check "plugin: the shell knows it, enabled on the right" bash -c 'grep -qx "omarchy-plugin-enable omawayback right" "$0" && grep -q "put on the bar (right)" <<<"$1"' "$t/calls" "$out"
+    check "plugin: rescanned after the copy" grep -qx 'omarchy-shell shell rescanPlugins' "$t/calls"
+    check "plugin: on the bar" grep -qx 'on the bar: yes' <<<"$("$pw" plugin 2>&1)"
+    echo changed >>"$pd/Panel.qml"
+    check "plugin: a changed copy noticed" grep -q '^installed, not the same' <<<"$("$pw" plugin 2>&1)"
+    check "plugin: install again updates it" bash -c 'grep -q "plugin updated" <<<"$("$0" plugin install 2>&1)" && cmp -s "$1/Panel.qml" "$2/plugin/Panel.qml"' "$pw" "$pd" "$here"
+    stub omarchy-plugin-validate 'exit 1'
+    echo changed >>"$pd/Panel.qml"; cp "$pd/Panel.qml" "$t/panel.before"
+    out=$("$pw" plugin install 2>&1); rc=$?
+    check "plugin: refused by Omarchy's validator, nothing replaced" bash -c 'test "$0" != 0 && grep -q "Omarchy refused" <<<"$1" && cmp -s "$2/Panel.qml" "$3" && test -z "$(find "$4" -maxdepth 1 -name ".omawayback.*")"' "$rc" "$out" "$pd" "$t/panel.before" "$oc/plugins"
+    rm -f "$t/stubs/omarchy-plugin-validate"
+    echo '{"time": 1}' >"$OMAWAYBACK_STATE/seen.json"; : >"$t/calls"
+    "$pw" plugin remove >/dev/null 2>&1
+    check "plugin: removed, disabled first, its seen.json gone" bash -c 'test ! -e "$0" && grep -qx "omarchy-shell shell setPluginEnabled omawayback false" "$1" && test ! -e "$2/seen.json"' "$pd" "$t/calls" "$OMAWAYBACK_STATE"
+    check "plugin: remove again, nothing to do" grep -q 'not installed' <<<"$("$pw" plugin remove 2>&1)"
+    mkdir -p "$pd"; echo '{"id":"someone.else"}' >"$pd/manifest.json"
+    check "plugin: someone else's left alone" bash -c 'grep -q "not omawayback'"'"'s plugin; left alone" <<<"$("$0" plugin install 2>&1)" && grep -q someone.else "$1/manifest.json" && grep -q "left alone" <<<"$("$0" plugin remove 2>&1)" && test -d "$1"' "$pw" "$pd"
+    rm -rf "$pd" "$t/stubs/omarchy-shell" "$t/stubs/omarchy-plugin-enable" "$t/shell-plugins"
     # the install: omawayback-baseline over a fake installed root, then this
     # machine's /etc and services (stubs) against it
     T=$t/inst; fr=$T/root; le=$T/etc
@@ -567,6 +599,21 @@ read -r pass fail <"$t/sub.count"
     echo "$pass $fail" >"$t/sub.count"
 )
 read -r pass fail <"$t/sub.count"
+# --- the bar plugin: its logic under node, Omarchy's validator, plain text
+if command -v node >/dev/null; then
+    while IFS= read -r line; do
+        case $line in PASS:\ *) ok "${line#PASS: }" ;; FAIL:\ *) no "${line#FAIL: }" ;; esac
+    done < <(node "$here/tests/plugin.js")
+else echo "SKIP: plugin logic: no node"; fi
+if v=$(command -v omarchy-plugin-validate); then
+    check "plugin: Omarchy's validator accepts it" "$v" "$here/plugin"
+else echo "SKIP: plugin: no omarchy-plugin-validate"; fi
+check "plugin: every Text is plain text" test "$(grep -c 'Text {' "$here/plugin/Panel.qml")" = "$(grep -c 'textFormat: Text.PlainText' "$here/plugin/Panel.qml")"
+check "plugin: every string it uses is in en.json" bash -c '
+    for k in $(grep -oE "strings\.tn?\(\"[^\"]+\"" "$0/plugin/Panel.qml" | sed -E "s/.*\(\"//; s/\"$//" | sort -u); do
+        jq -e --arg k "$k" "has(\$k)" "$0/plugin/i18n/en.json" >/dev/null || { echo "missing: $k"; exit 1; }
+    done' "$here"
+check "plugin: the version is the tool's" test "$(jq -r .version "$here/plugin/manifest.json")" = "$(sed -n 's/^version=//p' "$pw")"
 check "journal fsck clean" "$pw" git fsck --full --no-progress
 
 echo "$pass passed, $fail failed"
