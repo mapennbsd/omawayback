@@ -1,0 +1,29 @@
+{
+  "schemaVersion": 1,
+  "id": "omawayback",
+  "name": "Wayback",
+  "version": "0.17.0",
+  "author": "omawayback",
+  "license": "MIT",
+  "description": "omawayback's config history in the bar: the last capture, the setup changes since you last looked, and merges waiting.",
+  "kinds": ["bar-widget"],
+  "entryPoints": {
+    "barWidget": "Panel.qml"
+  },
+  "barWidget": {
+    "displayName": "Wayback",
+    "description": "Last capture, setup changes since you last looked, Omarchy merges waiting; opens omawayback in a terminal.",
+    "category": "System",
+    "aliases": ["omawayback", "wayback", "config-history"],
+    "allowMultiple": false,
+    "defaultSection": "right",
+    "defaults": {
+      "badge": "Setup and /etc",
+      "staleHours": 3
+    },
+    "schema": [
+      { "key": "badge", "type": "enum", "label": "Count on the icon", "options": ["Setup and /etc", "Every change", "Off"], "defaultValue": "Setup and /etc", "description": "Setup and /etc: captures that changed packages, services, Omarchy's settings or /etc. Every change: also captures that changed only files, or were named or noted." },
+      { "key": "staleHours", "type": "integer", "label": "Warn after (hours without a good capture)", "min": 1, "max": 48, "step": 1, "defaultValue": 3 }
+    ]
+  }
+}
