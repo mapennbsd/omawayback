@@ -133,6 +133,18 @@ mv "$OMAWAYBACK_TREE" "$t/moved-tree"; export OMAWAYBACK_TREE=$t/moved-tree
 check "work tree can move without config change" grep -q 'no changes' <<<"$(J)"
 check "plain git against the journal refuses" bash -c '! git --git-dir="$0/journal.git" add -A 2>/dev/null' "$OMAWAYBACK_STATE"
 check "status reports last result" grep -qE ': (committed|unchanged),' <<<"$(J status)"
+check "status.json written" jq -e '.schema == 1 and .result != null' "$OMAWAYBACK_STATE/status.json"
+check "status.json private" test "$(stat -c %a "$OMAWAYBACK_STATE/status.json")" = 600
+sj=$("$pw" status --json 2>&1)
+check "status --json: this host, the last capture" jq -e --arg h "$host" --arg c "$("$pw" git rev-parse --short HEAD)" \
+    '.host == $h and .journal.commit == $c and .journal.captures > 1' <<<"$sj"
+check "status --json: a move is two file paths" jq -e '[.recent[] | select(.files == 2)] | length > 0' <<<"$sj"
+check "status --json: a week of captures counted" jq -e '.counts["7d"].captures == (.recent | length) and .counts["24h"].files > 0' <<<"$sj"
+check "status --json: the first capture is a setup line" jq -e '.recent[-1].setup[0] | startswith("first capture:")' <<<"$sj"
+check "status --json: home paths shown with ~" jq -e '[.recent[].paths[]] | index("~/.config/app/sub/a.conf") != null' <<<"$sj"
+if "$pw" git cat-file -e HEAD:inventory/omarchy/settings.txt 2>/dev/null; then prof=true; else prof=false; fi
+check "status --json: an omarchy part only with a profile" jq -e --argjson p "$prof" '(.omarchy != null) == $p' <<<"$sj"
+check "status: unknown argument refused" grep -q 'usage:' <<<"$(J status --bogus)"
 
 # --- named captures
 before=$(commits)
@@ -140,6 +152,7 @@ out=$(J -m "before test")
 check "label with no changes still commits" test "$(commits)" = $((before + 1))
 check "label in subject" grep -q ': before test$' <<<"$("$pw" git log -1 --format=%s)"
 check "label reported" grep -q 'marked "before test"' <<<"$out"
+check "status.json: label, no paths" jq -e '.recent[0].label == "before test" and .recent[0].files == 0' "$OMAWAYBACK_STATE/status.json"
 
 # --- hook and metrics
 mkdir -p "$t/metrics"
@@ -160,6 +173,7 @@ sed -i '/^hook = /d' "$OMAWAYBACK_CONF/config"
 # --- 0.9: notes, files in changes, the skill
 echo noted >"$cfg/n.conf"; J -m "a named one" >/dev/null
 J note HEAD "because of the test" >/dev/null
+check "status.json: a note refreshes it" jq -e '.recent[0].note == "because of the test" and (.recent[0].paths | index("~/.config/app/n.conf") != null)' "$OMAWAYBACK_STATE/status.json"
 check "note: shown in log" bash -c 'grep -A1 ": a named one$" <<<"$0" | grep -qx "  note: because of the test"' "$(J log)"
 out=$(J changes HEAD~1)
 check "changes: home files" grep -qx '  files: +~/.config/app/n.conf' <<<"$out"
@@ -390,6 +404,10 @@ read -r pass fail <"$t/sub.count"
     printf 'a\nb\nc\nd\nE\n' >"$O/config/hypr/bindings.lua"
     "$pw" >/dev/null 2>&1
     check "merge: listed" grep -q '^  hypr/bindings.lua  (your copy from' <<<"$("$pw" merge 2>&1)"
+    sj=$("$pw" status --json 2>&1)
+    check "status --json: merge waiting" jq -e '.omarchy.merge == ["hypr/bindings.lua"]' <<<"$sj"
+    check "status --json: Omarchy's change as a setup line" jq -e '.recent[0].setup | index("omarchy changed defaults you customize: hypr/bindings.lua") != null' <<<"$sj"
+    check "status --json: Omarchy version" jq -e '.omarchy.version | type == "string"' <<<"$sj"
     out=$("$pw" merge ~/.config/hypr/bindings.lua 2>&1)
     check "merge: clean, shown" bash -c 'grep -q "^merges cleanly" <<<"$0" && grep -qx "  +E" <<<"$0"' "$out"
     check "merge: nothing written without -w" test "$(cat "$HOME/.config/hypr/bindings.lua")" = "$(printf 'a\nB\nc\nd\ne')"
@@ -399,6 +417,7 @@ read -r pass fail <"$t/sub.count"
     check "merge -w: both changes" test "$(cat "$HOME/.config/hypr/bindings.lua")" = "$(printf 'a\nB\nc\nd\nE')"
     check "merge -w: recorded" grep -qx "capture $host .*: merge ~/.config/hypr/bindings.lua with Omarchy 1.1" <<<"$("$pw" git log -1 --format=%s)"
     check "merge: nothing left" grep -qx 'no customized config needs a merge' <<<"$("$pw" merge 2>&1)"
+    check "status.json: no merge waiting after it" jq -e '.omarchy.merge == []' "$OMAWAYBACK_STATE/status.json"
     printf 'a\nX\nc\nd\nE\n' >"$O/config/hypr/bindings.lua"
     out=$("$pw" merge -w -y hypr/bindings.lua 2>&1 </dev/null); rc=$?
     check "merge: conflict refused" bash -c 'grep -q "^1 conflicts" <<<"$0" && test "$1" != 0' "$out" "$rc"
