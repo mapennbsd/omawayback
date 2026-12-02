@@ -61,6 +61,7 @@ usage: $prog [capture] [-n] [-v] [-m LABEL]   record the live config (default)
        $prog menu [install|remove]           Wayback rows on the Omarchy menu
        $prog note REV TEXT                   say why a capture happened, after the fact
        $prog skill [install|remove]          the omawayback skill, for coding agents
+       $prog plugin [install|remove]         Wayback in the Omarchy bar
        $prog git ARGS...                     any git command against the journal
 
   -n  dry run: show what would change, change nothing
@@ -214,9 +215,12 @@ write_status_json() {
 # Only reads; one git log over the week, cheap enough for every capture.
 status_days=7 status_max=500
 status_json() {
-    local f=$state_dir/status now fmt notes=() om="" settings="" health="" merge=""
+    local f=$state_dir/status now fmt notes=() om="" settings="" health="" merge="" pw
     local last_run="" last_ok_s="" result="" text=""
     now=$(date +%s)
+    # the tool, for a widget to run: on PATH, else this copy (as the menu does)
+    pw=$(command -v "$prog" 2>/dev/null || true)
+    [[ $pw == /* ]] || pw=$self
     if [[ -f $f ]]; then
         last_run=$(sed -n 's/^last_run=//p' "$f"); last_ok_s=$(sed -n 's/^last_ok=//p' "$f")
         result=$(sed -n 's/^result=//p' "$f"); text=$(sed -n 's/^text=//p' "$f")
@@ -264,7 +268,7 @@ status_json() {
                 h[1], h[2], clean(label), clean(note), setup, etc, files, sample
         }' |
     jq -R -s \
-        --argjson now "$now" --arg host "$host" --arg version "$version" \
+        --argjson now "$now" --arg host "$host" --arg version "$version" --arg bin "$pw" \
         --arg last_run "$last_run" --arg last_ok "$last_ok_s" --arg result "$result" --arg text "$text" \
         --argjson captures "$(j rev-list --count HEAD)" \
         --arg first "$(j log --max-parents=0 --format=%ct HEAD | tail -1)" \
@@ -285,7 +289,7 @@ status_json() {
               setup: (.[4] | list), etc: (.[5] | tonumber), files: (.[6] | tonumber),
               paths: (.[7] | list) }) ) as $recent
         | ($settings | kv) as $s | ($health | kv) as $h
-        | { schema: 1, version: $version, host: $host, generated: $now,
+        | { schema: 1, version: $version, host: $host, bin: $bin, generated: $now,
             last_run: ($last_run | num), last_ok: ($last_ok | num),
             result: ($result | str), text: ($text | str),
             journal: { captures: $captures, first: ($first | num), last: ($last | num),
@@ -2268,6 +2272,77 @@ skill_cmd() {  # [install|remove]
     return 0
 }
 
+# ------------------------------------------------- omawayback plugin
+# Wayback in the Omarchy bar: plugin/ copied (Omarchy refuses symlinks in a
+# plugin) to ~/.config/omarchy/plugins/omawayback, then enabled. It reads
+# status.json and writes only its own seen.json; whatever else it does runs
+# omawayback in a terminal.
+plugin_id=omawayback
+plugin_src() { printf '%s\n' "$self_dir/plugin"; }
+plugin_dest() { printf '%s\n' "$om_conf/plugins/$plugin_id"; }
+plugin_ours() { [[ $(jq -r '.id // empty' "$1/manifest.json" 2>/dev/null) == "$plugin_id" ]]; }
+# "yes" or "no" from the running shell; empty when no shell, or it has not
+# seen the plugin
+plugin_enabled() {
+    timeout 10 omarchy-shell shell listPlugins 2>/dev/null </dev/null |
+        jq -r --arg id "$plugin_id" '.[] | select(.id == $id) | if .enabled then "yes" else "no" end' 2>/dev/null || true
+}
+plugin_rescan() { timeout 10 omarchy-shell shell rescanPlugins >/dev/null 2>&1 </dev/null || true; }
+
+plugin_cmd() {  # [install|remove]
+    local src dest stage en
+    src=$(plugin_src); dest=$(plugin_dest)
+    [[ -f $src/manifest.json ]] || die "no plugin at $(tilde "$src")"
+    is_omarchy || die "the plugin is for Omarchy's bar, and this is not Omarchy"
+    case ${1:-} in
+        "")
+            if [[ ! -e $dest && ! -L $dest ]]; then echo "not installed"
+            elif ! plugin_ours "$dest"; then echo "$(tilde "$dest") is not omawayback's plugin"
+            elif diff -rq "$src" "$dest" >/dev/null 2>&1; then echo "installed, the same as this omawayback's"
+            else echo "installed, not the same as this omawayback's: \"$prog plugin install\" updates it"; fi
+            en=$(plugin_enabled)
+            if [[ -n $en ]]; then echo "on the bar: $en"; fi ;;
+        install)
+            if [[ -e $dest || -L $dest ]] && ! plugin_ours "$dest"; then
+                die "$(tilde "$dest") is not omawayback's plugin; left alone"
+            fi
+            mkdir -p "${dest%/*}"
+            # staged beside it under a dot name, which the shell does not load
+            stage=$(mktemp -d "${dest%/*}/.$plugin_id.XXXXXX")
+            cp -R "$src/." "$stage/"
+            if command -v omarchy-plugin-validate >/dev/null &&
+               ! omarchy-plugin-validate "$stage" >/dev/null; then
+                rm -rf "$stage"; die "Omarchy refused the plugin (omarchy plugin validate)"
+            fi
+            rm -rf "$dest"; mv "$stage" "$dest"
+            write_status_json
+            plugin_rescan
+            en=$(plugin_enabled)
+            if [[ $en == yes ]]; then
+                msg "plugin updated in $(tilde "$dest")" \
+                    "if the bar shows the old one: omarchy restart shell"
+            elif [[ $en == no ]] && omarchy-plugin-enable "$plugin_id" right >/dev/null 2>&1; then
+                msg "plugin installed in $(tilde "$dest") and put on the bar (right)" \
+                    "move it: omarchy bar move $plugin_id --section SECTION"
+            else
+                msg "plugin installed in $(tilde "$dest")" \
+                    "put it on the bar from a desktop session: omarchy plugin enable $plugin_id right"
+            fi ;;
+        remove)
+            if [[ ! -e $dest && ! -L $dest ]]; then msg "the plugin is not installed"; return 0; fi
+            plugin_ours "$dest" || die "$(tilde "$dest") is not omawayback's plugin; left alone"
+            if [[ $(plugin_enabled) == yes ]]; then
+                timeout 10 omarchy-shell shell setPluginEnabled "$plugin_id" false >/dev/null 2>&1 </dev/null || true
+            fi
+            rm -rf "$dest"
+            rm -f "$state_dir/seen.json"
+            plugin_rescan
+            msg "plugin removed" ;;
+        *) die "usage: $prog plugin [install|remove]" ;;
+    esac
+    return 0
+}
+
 # git checkouts inside the scope: copied as plain files (no .git), so record
 # where each came from and whether it had local changes
 nested_repos() {  # out
@@ -2673,8 +2748,8 @@ init() {
     if is_omarchy && [[ ! -f $(om_hook_file theme-set) ]]; then
         msg "on Omarchy, \"$prog hooks install\" adds a capture after each" \
             "update, theme change and font change, \"$prog skill install\" teaches" \
-            "coding agents to use the history, and \"$prog menu install\"" \
-            "puts Wayback on the Omarchy menu"
+            "coding agents to use the history, \"$prog menu install\" puts" \
+            "Wayback on the Omarchy menu, and \"$prog plugin install\" on the bar"
     fi
 }
 
@@ -2725,6 +2800,7 @@ main_cmd() {  # command args...
         menu) need_journal; om_menu "$@" ;;
         note) note_cmd "$@" ;;
         skill) skill_cmd "$@" ;;
+        plugin) need_journal; plugin_cmd "$@" ;;
         git) git_cmd "$@" ;;
         *) err "unknown command: $c"; usage >&2; exit 2 ;;
     esac
