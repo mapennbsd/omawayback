@@ -62,6 +62,7 @@ jq, GNU coreutils and findutils.
     systemctl --user enable --now omawayback.timer
     omawayback hooks install             # a capture after each update, theme and font change
     omawayback menu install              # Wayback on the Omarchy menu
+    omawayback plugin install            # Wayback on the bar
     omawayback skill install             # teach coding agents to use the history
     sudo ~/src/omawayback/omawayback-baseline    # once: the machine as installed
 
@@ -385,6 +386,7 @@ the same machine is a rollback that adds and sets but never removes.
 
     omawayback hooks install      # or: hooks (which are installed), hooks remove
     omawayback menu install       # or: menu, menu remove
+    omawayback plugin install     # or: plugin, plugin remove
 
 **Hooks.** Omarchy runs hooks after an update, a theme change and a font
 change; omawayback installs one in each with Omarchy's own
@@ -404,6 +406,37 @@ in a marked block after the opening brace and leaves the rest of the file
 alone. It checks the file parses the way the menu reads it before and
 after, and changes nothing if it would not; `remove` takes the block out
 and gives you back the file as it was.
+
+**The bar.** `plugin install` puts **Wayback** on Omarchy's bar: a history
+icon at the right of the bar (move it with `omarchy bar move omawayback
+--section SECTION`) that
+
+- turns the bar's warning colour when the last capture failed, or none has
+  succeeded for 3 hours;
+- counts the captures that changed the setup or `/etc` since you last
+  opened its panel; files that change every hour do not light it;
+- shows the merge icon when Omarchy changed a config you customize and
+  nothing new is waiting.
+
+Its panel lists what changed since you last looked (each capture's name,
+setup lines, note and files; click one for its `omawayback diff`), the
+captures that changed only files as one line, merges waiting, Omarchy's
+health and the size of the history, with buttons for Capture now,
+Changes, This machine, Merge and Log. Keys: `c`, `h`, `s`, `m`, `l`;
+right-click the icon for Changes, middle-click to capture. In the bar's
+settings, "Count on the icon" picks *Every change* or *Off* instead, and
+"Warn after" the hours.
+
+It reads `status.json` (see "Monitoring") and writes nothing but its own
+`seen.json` beside it. Everything else runs omawayback in a floating
+terminal, where restore and merge ask as they always do: no restore from
+the bar. `plugin install` copies `plugin/` to
+`~/.config/omarchy/plugins/omawayback` (Omarchy loads no symlinks there),
+checks it with `omarchy plugin validate`, and enables it if the shell is
+running; run it again after an update of omawayback (`omawayback plugin`
+says whether the copy is current). If the bar keeps showing the old
+version, `omarchy restart shell`. `plugin remove` takes it off the bar and
+deletes the copy.
 
 ## How omawayback treats Omarchy
 
@@ -556,7 +589,8 @@ week, well under a second on a journal of hundreds of captures.
 
 ```json
 {
-  "schema": 1, "version": "0.17.0", "host": "workstation", "generated": 1796230691,
+  "schema": 1, "version": "0.17.0", "host": "workstation",
+  "bin": "/home/you/.local/bin/omawayback", "generated": 1796230691,
   "last_run": 1796227461, "last_ok": 1796227461,
   "result": "committed", "text": "3 paths changed",
   "journal": { "captures": 516, "first": 1794395150, "last": 1796227461,
@@ -574,6 +608,8 @@ week, well under a second on a journal of hundreds of captures.
 }
 ```
 
+- `bin` is the omawayback a widget should run: the one on `PATH`, else
+  the copy that wrote the file.
 - Times are epoch seconds. `result` and `text` are the last run's, as
   `status` shows them; `result` is `committed`, `unchanged` or `failed`
   (a run skipped while pacman ran leaves the file as it was).
@@ -623,6 +659,8 @@ undone between captures is not seen, which is what `-m` is for.
 | `~/.local/state/omawayback/journal.git` | the history: the one thing to back up |
 | `~/.local/state/omawayback/status` | last run and result (outside git, so idle hours make no commits) |
 | `~/.local/state/omawayback/status.json` | the same and the last week, for widgets (`status --json`) |
+| `~/.local/state/omawayback/seen.json` | when you last opened the bar widget's panel |
+| `~/.config/omarchy/plugins/omawayback` | the bar widget, a copy of `plugin/`, if installed (`omawayback plugin`) |
 | `~/.local/state/omawayback/restored/` | versions that `restore` and `merge -w` replaced |
 | `~/.cache/omawayback/tree` | work tree of the last capture; rebuilt if deleted |
 | `~/.config/omarchy/hooks/*.d/omawayback.hook` | the Omarchy hooks, if installed (`omawayback hooks`) |
@@ -654,20 +692,25 @@ and the tool itself, so a restored journal explains itself).
 
 | File | What |
 |---|---|
-| `omawayback` | the tool: capture, init, status, log, diff, cat, restore, show, changes, replay, merge, hooks, menu, note, skill, git |
+| `omawayback` | the tool: capture, init, status, log, diff, cat, restore, show, changes, replay, merge, hooks, menu, note, skill, plugin, git |
 | `omawayback-baseline` | the one root step: records Omarchy's `@factory` snapshot, the machine as installed |
 | `skills/omawayback/SKILL.md` | the skill for coding agents: finding what broke, and putting it back |
+| `plugin/` | the bar widget: `manifest.json`, `Panel.qml` (the layout), `Model.js` (its logic), `i18n/en.json` |
 | `templates/omarchy` | starting scope for an Omarchy desktop |
 | `templates/minimal` | small starting scope for any pacman system |
 | `systemd/omawayback.service` | user service that runs one capture |
 | `systemd/omawayback.timer` | hourly timer; catches up after missed runs |
 | `tests/run.sh` | behaviour tests against a fake home (and a fake Omarchy and install) in a temp dir |
+| `tests/plugin.js` | the bar widget's logic, under node; `run.sh` runs it when node is there |
 | `docs/omarchy.md` | design notes: the Omarchy profile and what builds on it |
 | `LICENSE` | MIT |
 
 ## Tests
 
     tests/run.sh
+
+They also run the bar widget's logic under node and Omarchy's
+`omarchy plugin validate` on it, each when installed.
 
 ## License
 
