@@ -16,7 +16,7 @@ umask 077
 export LC_ALL=C
 
 prog=omawayback
-version=0.16.0
+version=0.17.0
 self=$(readlink -f "${BASH_SOURCE[0]}")
 self_dir=${self%/*}
 
@@ -46,7 +46,7 @@ usage() {
     cat <<EOF
 usage: $prog [capture] [-n] [-v] [-m LABEL]   record the live config (default)
        $prog init [TEMPLATE]                 create the journal (templates: $(templates))
-       $prog status                          last capture and any error
+       $prog status [--json]                 last capture and any error (--json: for widgets)
        $prog log [-n N] [PATH]               captures, newest first (-n: the last N)
        $prog diff [REV] [PATH]               what changed in a capture (default: last)
        $prog cat REV PATH                    a file as it was at REV
@@ -193,8 +193,110 @@ report() {  # result message changed commit
     else
         write_status "$1" "$2"
         write_metrics "$1" "$3"
+        write_status_json
     fi
     run_hook "$@"
+}
+
+# status.json beside the status file, for a bar widget or a monitor to
+# watch; a failure here never fails the capture
+write_status_json() {
+    local tmp=$state_dir/status.json.tmp
+    if status_json >"$tmp" 2>/dev/null; then mv "$tmp" "$state_dir/status.json"
+    else rm -f "$tmp"; err "status.json not written"; fi
+}
+
+# The state a widget wants, as one JSON document: the last run, the
+# journal, the last week's captures newest first, each with its setup
+# lines (from its commit message) and how many /etc and other files it
+# changed, counts over 24 hours and 7 days, and on Omarchy the version,
+# health (as of the last capture) and the merges waiting (as of now).
+# Only reads; one git log over the week, cheap enough for every capture.
+status_days=7 status_max=500
+status_json() {
+    local f=$state_dir/status now fmt notes=() om="" settings="" health="" merge=""
+    local last_run="" last_ok_s="" result="" text=""
+    now=$(date +%s)
+    if [[ -f $f ]]; then
+        last_run=$(sed -n 's/^last_run=//p' "$f"); last_ok_s=$(sed -n 's/^last_ok=//p' "$f")
+        result=$(sed -n 's/^result=//p' "$f"); text=$(sed -n 's/^text=//p' "$f")
+    fi
+    # hash, time, subject, notes, then the body; the changed paths follow
+    fmt='%x01%h%x1f%ct%x1f%s%x1f'
+    if j rev-parse -q --verify "refs/notes/$notes_ref" >/dev/null; then
+        notes=(--notes="$notes_ref"); fmt+='%N'
+    fi
+    fmt+='%x1e%b%x02'
+    if j cat-file -e HEAD:inventory/omarchy/settings.txt 2>/dev/null; then
+        om=1
+        settings=$(j show HEAD:inventory/omarchy/settings.txt)
+        health=$(j show HEAD:inventory/omarchy/health.txt 2>/dev/null || true)
+        if is_omarchy; then merge=$(om_merge_pending | cut -f1); fi
+    fi
+    j -c core.quotePath=false log "${notes[@]}" --since="@$((now - status_days * 86400))" \
+        --max-count="$status_max" --no-renames --name-only --format="$fmt" |
+    awk -v RS='\001' -v home="$HOME" '
+        function clean(s) { gsub(/[\036\037]/, " ", s); return s }
+        NR == 1 { next }
+        {
+            split($0, part, "\002"); i = index(part[1], "\036")
+            split(substr(part[1], 1, i - 1), h, "\037"); body = substr(part[1], i + 1)
+            label = ""
+            if (match(h[3], /^capture [^ ]+ [0-9-]+ [0-9]+:[0-9]+: /)) label = substr(h[3], RLENGTH + 1)
+            note = h[4]; sub(/\n+$/, "", note); gsub(/\n/, " / ", note)
+            # the setup lines: what the commit message says beyond its file list
+            setup = ""; n = split(body, bl, "\n")
+            for (i = 1; i <= n; i++) {
+                l = bl[i]
+                if (l == "" || l ~ /^  / || l ~ /^(files|inventories): / || l == "no changes") continue
+                setup = setup (setup == "" ? "" : "\036") clean(l)
+            }
+            etc = 0; files = 0; sample = ""; s = 0; n = split(part[2], nl, "\n")
+            for (i = 1; i <= n; i++) {
+                p = nl[i]
+                if (p !~ /^files\//) continue
+                p = substr(p, 6)
+                if (p ~ /^\/etc\//) etc++; else files++
+                if (index(p, home "/") == 1) p = "~" substr(p, length(home) + 1)
+                if (++s <= 10) sample = sample (sample == "" ? "" : "\036") clean(p)
+            }
+            printf "%s\037%s\037%s\037%s\037%s\037%d\037%d\037%s\n",
+                h[1], h[2], clean(label), clean(note), setup, etc, files, sample
+        }' |
+    jq -R -s \
+        --argjson now "$now" --arg host "$host" --arg version "$version" \
+        --arg last_run "$last_run" --arg last_ok "$last_ok_s" --arg result "$result" --arg text "$text" \
+        --argjson captures "$(j rev-list --count HEAD)" \
+        --arg first "$(j log --max-parents=0 --format=%ct HEAD | tail -1)" \
+        --arg last "$(j log -1 --format=%ct HEAD)" --arg commit "$(j rev-parse --short HEAD)" \
+        --argjson bytes "$(du -sb "$gitdir" | cut -f1)" \
+        --arg om "$om" --arg settings "$settings" --arg health "$health" --arg merge "$merge" '
+        def num: if . == "" then null else tonumber end;
+        def str: if . == "" then null else . end;
+        def list: if . == "" then [] else split("\u001e") end;
+        def kv: split("\n") | map(select(length > 0) | capture("^(?<k>[^ ]+) ?(?<v>.*)$") | {(.k): .v}) | add // {};
+        def window($s): [ .[] | select(.time > $now - $s) ] |
+            { captures: length,
+              setup: map(select(.setup | length > 0)) | length,
+              etc: map(select(.etc > 0)) | length,
+              files: map(select(.files > 0)) | length };
+        ( split("\n") | map(select(length > 0) | split("\u001f") |
+            { commit: .[0], time: (.[1] | tonumber), label: (.[2] | str), note: (.[3] | str),
+              setup: (.[4] | list), etc: (.[5] | tonumber), files: (.[6] | tonumber),
+              paths: (.[7] | list) }) ) as $recent
+        | ($settings | kv) as $s | ($health | kv) as $h
+        | { schema: 1, version: $version, host: $host, generated: $now,
+            last_run: ($last_run | num), last_ok: ($last_ok | num),
+            result: ($result | str), text: ($text | str),
+            journal: { captures: $captures, first: ($first | num), last: ($last | num),
+                       commit: $commit, bytes: $bytes },
+            counts: { "24h": ($recent | window(86400)), "7d": ($recent | window(604800)) },
+            recent: $recent,
+            omarchy: (if $om == "" then null else
+                { version: $s.version, channel: $s.channel, theme: $s.theme, font: $s.font,
+                  migrations_pending: ($h["migrations-pending"] // "" | num),
+                  hyprland_config_errors: ($h["hyprland-config-errors"] // "" | num),
+                  merge: ($merge | split("\n") | map(select(length > 0))) } end) }'
 }
 
 # ---------------------------------------------------------------- scope
@@ -1731,17 +1833,28 @@ om_base() {  # rel out [base-rev]
     printf '%s\n' "$c"
 }
 
-om_merge_list() {
-    local st h rel c any=0 now
+# the configs you customize that Omarchy changed since your copy was made:
+# "REL<tab>CAPTURE", CAPTURE where your copy last changed
+om_merge_pending() {
+    local st h rel c now base
+    base=$(mktemp "${TMPDIR:-/tmp}/$prog.XXXXXX")
     while read -r st h rel; do
         [[ $st == custom && -f $OMARCHY_PATH/config/$rel && -f $HOME/.config/$rel ]] || continue
-        c=$(om_base "$rel" "$work/base" 2>/dev/null) || continue
+        c=$(om_base "$rel" "$base" 2>/dev/null) || continue
         now=$(sha256sum <"$OMARCHY_PATH/config/$rel" | cut -d' ' -f1)
-        [[ $(sha256sum <"$work/base" | cut -d' ' -f1) == "$now" ]] && continue
+        [[ $(sha256sum <"$base" | cut -d' ' -f1) == "$now" ]] && continue
+        printf '%s\t%s\n' "$rel" "$c"
+    done < <(om_at HEAD configs.txt)
+    rm -f "$base"
+}
+
+om_merge_list() {
+    local rel c any=0
+    while IFS=$'\t' read -r rel c; do
         (( any )) || echo "Omarchy changed these since your copy was made:"
         any=1
         printf '  %s  (your copy from %s)\n' "$rel" "$(j log -1 --format='%h %cd' --date='format:%F %H:%M' "$c")"
-    done < <(om_at HEAD configs.txt)
+    done < <(om_merge_pending)
     (( any )) && echo "then: $prog merge FILE" || echo "no customized config needs a merge"
 }
 
@@ -2057,6 +2170,7 @@ note_cmd() {  # REV TEXT...
     (( $# >= 2 )) || die "usage: $prog note REV TEXT"
     local r; r=$(rev "$1"); shift
     j notes --ref="$notes_ref" append -m "$*" "$r"
+    write_status_json
     msg "noted on $(j rev-parse --short "$r")"
 }
 
@@ -2566,6 +2680,8 @@ init() {
 
 status() {
     need_journal
+    if [[ ${1:-} == --json ]] && (( $# == 1 )); then status_json; return; fi
+    (( $# == 0 )) || die "usage: $prog status [--json]"
     local f=$state_dir/status last_run result text
     [[ -f $f ]] || { msg "no capture yet"; return 0; }
     last_run=$(sed -n 's/^last_run=//p' "$f"); last_ok=$(sed -n 's/^last_ok=//p' "$f")
@@ -2617,7 +2733,7 @@ main_cmd() {  # command args...
 case $cmd in
     capture) capture "$@" ;;
     init) init "$@" ;;
-    status) status ;;
+    status) status "$@" ;;
     log) log_cmd "$@" ;;
     diff) need_journal
           [[ ${1:-} == install ]] && { install_cmd diff "${2:-}"; exit 0; }
