@@ -102,7 +102,7 @@ guessing.
 
 | Command | What |
 |---|---|
-| `omawayback status` | last run, last good capture |
+| `omawayback status [--json]` | last run, last good capture; `--json` adds the last week's captures with their setup lines, counts, Omarchy health and merges waiting |
 | `omawayback show [REV]` | the machine against stock Omarchy and its install, with whose each change is |
 | `omawayback changes [FROM [TO]]` | captures that changed the setup; or every change between two captures |
 | `omawayback log [-n N] [PATH]` | every capture (or those touching PATH), newest first, with names and notes; `-n N` the last N |
